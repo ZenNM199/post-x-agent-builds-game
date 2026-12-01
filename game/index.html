@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STAR CATCHER — built from one prompt</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #070312; }
+  body { font-family: "Arial Black", "Segoe UI", system-ui, sans-serif; }
+  #game { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 5;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    padding: 42px 48px 0; pointer-events: none;
+  }
+  .hud-box { text-align: center; }
+  .hud-label { font-size: 30px; letter-spacing: 6px; color: #8ef6ff; opacity: .85; }
+  #score { font-size: 110px; line-height: 1; color: #ffe600;
+    text-shadow: 0 0 18px #ff9d00, 0 0 46px #ff2ea6, 0 0 80px #ff2ea6; }
+  #lives { font-size: 64px; letter-spacing: 8px; color: #ff2e63;
+    text-shadow: 0 0 22px #ff2e63; }
+  #timer { font-size: 64px; color: #00f0ff; text-shadow: 0 0 22px #00f0ff; }
+  #timerbar { position: fixed; top: 0; left: 0; height: 14px; width: 100%;
+    background: linear-gradient(90deg, #00f0ff, #ff2ea6); z-index: 6;
+    transform-origin: left; }
+  #banner {
+    position: fixed; left: 0; right: 0; top: 34%; z-index: 7; text-align: center;
+    pointer-events: none; display: none;
+  }
+  #banner .big { font-size: 150px; color: #fff;
+    text-shadow: 0 0 30px #ff2ea6, 0 0 90px #7b2fff; letter-spacing: 4px; }
+  #banner .sub { font-size: 52px; color: #ffe600; margin-top: 18px;
+    text-shadow: 0 0 24px #ff9d00; }
+  #banner .hint { font-size: 36px; color: #8ef6ff; margin-top: 34px; opacity: .9; }
+  #flash { position: fixed; inset: 0; background: #ff0033; opacity: 0;
+    pointer-events: none; z-index: 8; }
+  #cap { position: fixed; left: 0; right: 0; top: 248px; z-index: 5; text-align: center;
+    pointer-events: none; }
+  #cap span { display: inline-block; background: rgba(0,0,0,.72); color: #fff;
+    font-size: 40px; font-weight: 700; padding: 18px 32px; border-radius: 16px; }
+</style>
+</head>
+<body>
+<!-- STAR CATCHER — one file, one prompt. Open in any browser, no build step.
+     Arrow keys (or drag) move the basket. Stars +10, bombs −1 life, 3 lives,
+     60-second rounds. ?manual=1 lets a frame recorder step the game clock. -->
+<canvas id="game"></canvas>
+<div id="timerbar"></div>
+<div id="hud">
+  <div class="hud-box"><div class="hud-label">SCORE</div><div id="score">0</div></div>
+  <div class="hud-box"><div class="hud-label">TIME</div><div id="timer">60</div></div>
+  <div class="hud-box"><div class="hud-label">LIVES</div><div id="lives">&#10084;&#10084;&#10084;</div></div>
+</div>
+<div id="banner"><div class="big" id="bannerBig"></div><div class="sub" id="bannerSub"></div><div class="hint" id="bannerHint"></div></div>
+<div id="cap"><span>It plays. For real.</span></div>
+<div id="flash"></div>
+<script>
+"use strict";
+/* STAR CATCHER — neon arcade catcher, built from ONE prompt:
+   "Build a tiny browser arcade game in one HTML file: a neon star catcher.
+   Move a glowing basket with left/right arrow keys. Catch falling stars for
+   10 points each, avoid bombs, 3 lives, 60-second rounds, big score display,
+   game over screen with final score. Bright neon colors on a dark background." */
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const scoreEl = document.getElementById("score");
+const livesEl = document.getElementById("lives");
+const timerEl = document.getElementById("timer");
+const barEl = document.getElementById("timerbar");
+const banner = document.getElementById("banner");
+const bannerBig = document.getElementById("bannerBig");
+const bannerSub = document.getElementById("bannerSub");
+const bannerHint = document.getElementById("bannerHint");
+const flashEl = document.getElementById("flash");
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  basket.y = H - 210;
+  basket.x = Math.min(Math.max(basket.x, basket.w / 2), W - basket.w / 2);
+}
+const basket = { x: 540, y: 1710, w: 260, h: 56, speed: 0, maxSpeed: 26 };
+const keys = { left: false, right: false };
+let items = [];        // {kind:'star'|'bomb', x, y, vy, r, rot, vr, caught}
+let sparks = [];       // {x, y, vx, vy, life, color, size}
+let score = 0, lives = 3, timeLeft = 60, state = "play"; // play | over
+let spawnStar = 0, spawnBomb = 0, elapsed = 0, lastTs = 0;
+let caughtCount = 0, bombHits = 0;
+
+function showBanner(big, sub, hint) {
+  bannerBig.textContent = big; bannerSub.textContent = sub; bannerHint.textContent = hint || "";
+  banner.style.display = "block";
+}
+function hideBanner() { banner.style.display = "none"; }
+function flash() {
+  flashEl.style.transition = "none"; flashEl.style.opacity = "0.45";
+  requestAnimationFrame(() => { flashEl.style.transition = "opacity .45s"; flashEl.style.opacity = "0"; });
+}
+function updateHud() {
+  scoreEl.textContent = score;
+  livesEl.innerHTML = "&#10084;".repeat(Math.max(lives, 0)) +
+    "<span style='opacity:.25'>" + "&#10084;".repeat(Math.max(3 - lives, 0)) + "</span>";
+  timerEl.textContent = Math.ceil(timeLeft);
+  barEl.style.transform = "scaleX(" + Math.max(timeLeft / 60, 0) + ")";
+}
+function spawn(kind) {
+  const r = kind === "star" ? 34 + Math.random() * 14 : 40 + Math.random() * 10;
+  items.push({ kind, x: 60 + Math.random() * (W - 120), y: -70,
+    vy: (kind === "star" ? 7.5 : 8.5) + Math.random() * 3.5,
+    r, rot: Math.random() * Math.PI * 2, vr: (Math.random() - .5) * .06 });
+}
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 3 + Math.random() * 9;
+    sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3,
+      life: 1, color, size: 4 + Math.random() * 8 });
+  }
+}
+function drawStar(x, y, r, rot, color, glow) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  ctx.shadowColor = glow; ctx.shadowBlur = 26;
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 === 0 ? r : r * 0.45, a = -Math.PI / 2 + i * Math.PI / 5;
+    ctx[i === 0 ? "moveTo" : "lineTo"](Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function drawBomb(x, y, r) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.shadowColor = "#ff2e63"; ctx.shadowBlur = 30;
+  ctx.fillStyle = "#1a1a22"; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = "#ff2e63"; ctx.stroke();
+  ctx.fillStyle = "#ff2e63"; ctx.beginPath(); ctx.arc(-r * .55, -r * .55, r * .16, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#ffe600"; ctx.lineWidth = 5; ctx.beginPath();
+  ctx.moveTo(0, -r); ctx.quadraticCurveTo(r * .5, -r * 1.5, r * .8, -r * 1.1); ctx.stroke();
+  ctx.fillStyle = "#ffe600"; ctx.beginPath(); ctx.arc(r * .8, -r * 1.1, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.font = "bold " + Math.floor(r * .8) + "px Arial";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.shadowBlur = 0; ctx.fillText("!", 0, r * .15); ctx.restore();
+}
+function drawBasket() {
+  const x = basket.x, y = basket.y, w = basket.w, h = basket.h;
+  ctx.save();
+  ctx.shadowColor = "#00f0ff"; ctx.shadowBlur = 34;
+  const g = ctx.createLinearGradient(x - w / 2, y, x + w / 2, y);
+  g.addColorStop(0, "#7b2fff"); g.addColorStop(.5, "#ff2ea6"); g.addColorStop(1, "#00f0ff");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x - w / 2, y - h / 2); ctx.lineTo(x + w / 2, y - h / 2);
+  ctx.lineTo(x + w / 2 - 26, y + h / 2); ctx.lineTo(x - w / 2 + 26, y + h / 2);
+  ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0; ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.fillRect(x - w / 2 + 14, y - h / 2 + 10, w - 28, 8);
+  ctx.restore();
+}
+function gameOver(reason) {
+  if (state !== "play") return;
+  state = "over";
+  showBanner("GAME OVER", "FINAL SCORE: " + score,
+    reason === "time" ? "Round complete — 60 seconds up!" : "Out of lives! Press R to play again.");
+}
+function step(ts) {
+  if (!MANUAL) requestAnimationFrame(step);
+  const dt = Math.min((ts - lastTs) / 16.7 || 1, 3); lastTs = ts;
+  ctx.clearRect(0, 0, W, H);
+  // starfield background
+  ctx.fillStyle = "#070312"; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  for (let i = 0; i < 70; i++) {
+    const sx = (i * 173) % W, sy = (i * 311) % H;
+    ctx.globalAlpha = .25 + .55 * Math.abs(Math.sin(ts / 900 + i));
+    ctx.fillStyle = i % 3 === 0 ? "#00f0ff" : i % 3 === 1 ? "#ff2ea6" : "#ffffff";
+    ctx.fillRect(sx, sy, 3, 3);
+  }
+  ctx.restore();
+  if (state === "play") {
+    elapsed += dt / 60; timeLeft = Math.max(60 - elapsed, 0);
+    if (timeLeft <= 0) { updateHud(); gameOver("time"); }
+    spawnStar -= dt; spawnBomb -= dt;
+    if (spawnStar <= 0) { spawn("star"); spawnStar = 26 + Math.random() * 14; }
+    if (spawnBomb <= 0) { spawn("bomb"); spawnBomb = 80 + Math.random() * 30; }
+    if (keys.left) basket.speed = Math.max(basket.speed - 2.4 * dt, -basket.maxSpeed);
+    else if (keys.right) basket.speed = Math.min(basket.speed + 2.4 * dt, basket.maxSpeed);
+    else basket.speed *= Math.pow(.82, dt);
+    basket.x += basket.speed * dt;
+    basket.x = Math.min(Math.max(basket.x, basket.w / 2 + 8), W - basket.w / 2 - 8);
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (state === "play") { it.y += it.vy * dt; it.rot += it.vr * dt; }
+    if (it.kind === "star") drawStar(it.x, it.y, it.r, it.rot, "#ffe600", "#ff9d00");
+    else drawBomb(it.x, it.y, it.r);
+    if (state === "play" && it.y + it.r >= basket.y - basket.h / 2 &&
+        it.y - it.r <= basket.y + basket.h / 2 &&
+        Math.abs(it.x - basket.x) <= basket.w / 2 + it.r * .6) {
+      if (it.kind === "star") {
+        score += 10; caughtCount++;
+        burst(it.x, it.y, "#ffe600", 22);
+      } else {
+        lives--; bombHits++; flash();
+        burst(it.x, it.y, "#ff2e63", 30);
+        if (lives <= 0) gameOver("lives");
+      }
+      items.splice(i, 1); continue;
+    }
+    if (it.y - it.r > H + 40) items.splice(i, 1);
+  }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i]; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += .35 * dt; s.life -= .03 * dt;
+    if (s.life <= 0) { sparks.splice(i, 1); continue; }
+    ctx.save(); ctx.globalAlpha = Math.max(s.life, 0);
+    ctx.fillStyle = s.color; ctx.shadowColor = s.color; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.size * s.life, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  }
+  drawBasket();
+  updateHud();
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") { keys.left = true; e.preventDefault(); }
+  if (e.key === "ArrowRight") { keys.right = true; e.preventDefault(); }
+  if ((e.key === "r" || e.key === "R") && state === "over") location.reload();
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowLeft") keys.left = false;
+  if (e.key === "ArrowRight") keys.right = false;
+});
+window.addEventListener("pointerdown", (e) => {
+  basket.x = e.clientX;
+});
+window.addEventListener("pointermove", (e) => {
+  if (e.buttons) basket.x = e.clientX;
+});
+window.addEventListener("resize", resize);
+resize(); updateHud();
+// Deterministic frame mode for video rendering (?manual=1): the recorder steps
+// the game clock itself (real physics, real collisions — only the clock is
+// driven externally so every video frame can be captured). Real-time play
+// with real CDP key events was already proven in the P0 test.
+const MANUAL = new URLSearchParams(location.search).has("manual");
+let vTs = 0;
+if (MANUAL) {
+  hideBanner();
+  window.__step = function () { vTs += 16.7; step(vTs); };
+  window.__setKeys = function (l, r) { keys.left = !!l; keys.right = !!r; };
+} else {
+  showBanner("STAR CATCHER", "Catch stars +10  •  Dodge bombs  •  3 lives  •  60s", "Move with ← → arrow keys");
+  setTimeout(hideBanner, 2600);
+  requestAnimationFrame(step);
+}
+// Exposed for automated play-testing (synthetic input drives the real game).
+window.__game = {
+  get score() { return score; }, get lives() { return lives; },
+  get state() { return state; }, get timeLeft() { return timeLeft; },
+  get caught() { return caughtCount; }, get bombHits() { return bombHits; },
+  get basketX() { return basket.x; }, get width() { return W; },
+  items: () => items.map((i) => ({ kind: i.kind, x: i.x, y: i.y, r: i.r })),
+};
+</script>
+</body>
+</html>
